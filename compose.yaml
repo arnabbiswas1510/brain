@@ -1,0 +1,17 @@
+# Deployment example, not an override for an existing production Compose project.
+services:
+  brain:
+    build: .
+    image: brain:local
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "127.0.0.1:8086:8086"
+    volumes:
+      - "${BRAIN_DATA_DIR:?Set BRAIN_DATA_DIR to an existing private data directory}:/app/data"
+    stop_grace_period: 45s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

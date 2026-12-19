@@ -1,0 +1,43 @@
+# Copy to your own config path; `brain-journal init` generates one without
+# overwriting anything. Paths may be absolute, ~-prefixed, or config-relative.
+provider = "active"
+# Existing direct-MCP mode remains the default. For summary-only HTTPS delivery,
+# use `central-setup`; see docs/central-journaling.md. Never put tokens in TOML.
+delivery = "local"
+timezone = "America/New_York"
+state_dir = "~/.local/state/brain-journal"
+# init copies the packaged rules here. Review them before enabling hooks.
+instructions = "instructions.md"
+
+# Exact project paths only. Empty means deny all. Exclusions include descendants
+# and override the allowlist. Never allowlist a work project without permission.
+allowed_projects = []
+excluded_projects = []
+
+# Defaults honor COPILOT_HOME when set; uncomment only for a custom location.
+# copilot_root = "~/.copilot/session-state"
+# mcp_config = "~/.copilot/mcp-config.json"
+claude_root = "~/.claude/projects"
+mcp_server = "brain"
+timeout = 25.0
+http_transport = "urllib"
+# Select "curl" explicitly if Python and system certificate trust differ.
+# curl must be on PATH. TLS verification stays enabled; never use -k.
+# There is no automatic transport fallback or retry of a failed write.
+scan_interval = 60.0
+max_input_chars = 24000
+
+# Existing MCP config must define an HTTP `mcpServers.brain` entry. Credentials
+# stay in that private config; never paste them into rules, notes, or reports.
+# The worker only appends to existing native journals for the exact source dates.
+# Create missing dates manually in Logseq's journal calendar/date navigation,
+# save/sync, then use retry-blocked --missing-journals before running the worker.
+# No custom journal-creation endpoint or external sync-server build is required.
+# Active mode needs no external model/API key. The active continuation consumes
+# your existing assistant session quota, not a separate model API account.
+
+[tags]
+tech = "Public or personally permitted technology learning and technical work."
+lifestyle = "Explicitly permitted personal routines, practical plans and experiences."
+spirituality = "Explicitly permitted spiritual topics; never infer beliefs."
+health = "Explicitly permitted health topics; never infer a diagnosis."

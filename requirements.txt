@@ -1,0 +1,9 @@
+mcp[cli]==1.30.0
+beautifulsoup4
+cryptography
+google-api-python-client
+google-auth
+google-auth-httplib2
+google-auth-oauthlib
+pypdf
+openpyxl

@@ -11,14 +11,14 @@ from collections import Counter
 from pathlib import Path
 
 from .capture import Scan, parse_claude, parse_copilot, transcript_paths
-from .config import Config, DEFAULT_TAGS, load_config
+from .config import Config, DEFAULT_TAGS, load_config, validate_submission_config
 from .errors import ConfigError, JournalError, PrivacyError, ValidationError
 from .hooks import (
     handle_hook, install_hooks, load_instructions, note_instructions, queue_scan,
 )
 from .mcp import MCP, READ_TOOLS, WRITE_TOOLS, parse_tags
 from .models import Conversation, question_date, validate_summary
-from .privacy import project_allowed, safe_summary
+from .privacy import project_allowed, require_record_consent, safe_summary
 from .store import Store
 from .writer import Writer, setup_tags
 
@@ -65,6 +65,11 @@ def parser() -> argparse.ArgumentParser:
     central.add_argument("--server", required=True, help="HTTPS origin or /journal/v1 base, without query/userinfo")
     central.add_argument("--project", action="append", required=True, metavar="PATH=ALIAS")
     central.add_argument("--timezone", default="America/New_York")
+    central.add_argument("--instructions", type=Path, help="Keep using this existing Markdown rules file")
+    central.add_argument("--state-dir", type=Path, help="Explicit private outbox location for a cutover")
+    central.add_argument("--opt-in-tag", default="", help="Capture only this standalone original-user marker")
+    central.add_argument("--submit-immediately", action="store_true", help="Bound submit sends this note now")
+    central.add_argument("--immediate-wait-seconds", type=float, default=5.0, help="Receipt wait budget, 0..10 seconds")
     central.add_argument("--tag", action="append", help="Explicit allowed tag; default is known tags intersected with policy")
     central.add_argument("--source", choices=("copilot", "claude", "all"), default="all")
     central.add_argument("--enrollment-token-file", type=Path)
@@ -167,7 +172,9 @@ def scan(cfg: Config, source: str = "all", session: str | None = None) -> Scan:
         path_session = path.parent.name if name == "copilot" else path.stem
         if session and path_session != session:
             continue
-        parsed = (parse_copilot if name == "copilot" else parse_claude)(path)
+        parsed = (parse_copilot if name == "copilot" else parse_claude)(
+            path, preserve_user_whitespace=bool(cfg.opt_in_tag),
+            original_answer_only=bool(cfg.opt_in_tag))
         if session:
             parsed.conversations = [c for c in parsed.conversations if c.session_id == session]
         result.counts[name + "_files"] += 1
@@ -176,6 +183,7 @@ def scan(cfg: Config, source: str = "all", session: str | None = None) -> Scan:
 
 
 def submit_summary(cfg: Config, identity: str, value: object) -> str:
+    validate_submission_config(cfg)
     summary = validate_summary(value, cfg.tags)
     if not safe_summary(summary):
         raise PrivacyError("blocked_summary_privacy")
@@ -185,6 +193,7 @@ def submit_summary(cfg: Config, identity: str, value: object) -> str:
             raise ValidationError("note_not_found")
         if not project_allowed(record["project"], cfg):
             raise PrivacyError("blocked_project_not_allowlisted")
+        require_record_consent(record, cfg)
         if cfg.delivery == "central":
             from .central import local_envelope
             local_envelope(cfg, {**record, "summary": json.dumps(summary)})
@@ -192,9 +201,33 @@ def submit_summary(cfg: Config, identity: str, value: object) -> str:
         return store.get(identity)["status"]
 
 
+def submit_note(cfg: Config, identity: str, value: object,
+                config_path: Path | None = None) -> dict:
+    """CLI wrapper; the existing submit_summary API remains local and returns str."""
+    if config_path:
+        fresh = load_config(config_path)
+        if fresh.db_path.resolve() != cfg.db_path.resolve():
+            raise PrivacyError("central_state_directory_changed")
+        cfg = fresh
+    state = submit_summary(cfg, identity, value)
+    if cfg.submit_immediately:
+        from .central import deliver_immediately
+        return deliver_immediately(cfg, identity, config_path)
+    if cfg.delivery == "central":
+        from .central import submission_result
+        with Store(cfg.db_path, readonly=True) as store:
+            record = store.get(identity)
+            if record["remote_status"]:
+                return submission_result(record)
+    return {"id": identity, "status": state, "delivered": state == "delivered"
+            and cfg.delivery == "local"}
+
+
 def ingest_reviewed(cfg: Config, value: object) -> dict:
     if cfg.delivery == "central":
         raise PrivacyError("central_requires_captured_binding_no_reviewed_ingest")
+    if cfg.opt_in_tag:
+        raise PrivacyError("opt_in_requires_captured_binding_no_reviewed_ingest")
     keys = {"source", "session_id", "user_id", "timestamp", "project", "summary"}
     if not isinstance(value, dict) or set(value) != keys:
         raise ValidationError("reviewed_note_requires_exact_metadata_and_summary")
@@ -225,6 +258,7 @@ def ingest_reviewed(cfg: Config, value: object) -> dict:
 
 
 def run_worker(cfg: Config, limit: int, config_path: Path | None = None) -> dict:
+    validate_submission_config(cfg)
     if cfg.delivery == "central":
         from .central import run_worker as central_worker
         return central_worker(cfg, limit, config_path)
@@ -241,6 +275,13 @@ def run_worker(cfg: Config, limit: int, config_path: Path | None = None) -> dict
                     raise PrivacyError("central_note_requires_central_delivery")
                 if not project_allowed(record["project"], cfg):
                     raise PrivacyError("blocked_project_not_allowlisted")
+                if config_path:
+                    cfg = load_config(config_path)
+                if cfg.delivery != "local":
+                    raise PrivacyError("central_note_requires_central_delivery")
+                if cfg.db_path.resolve() != store.path.resolve():
+                    raise PrivacyError("state_directory_changed")
+                require_record_consent(record, cfg)
                 if record["status"] == "pending":
                     # Only explicit provider="openai" can enter this optional path.
                     from .summarize import Summarizer
@@ -248,7 +289,7 @@ def run_worker(cfg: Config, limit: int, config_path: Path | None = None) -> dict
                     store.update(record["id"], status="summarized", summary=summary)
                     record = store.get(record["id"])
                 client = MCP(cfg, allow_write=True)
-                state = Writer(cfg, store, client).deliver(record)
+                state = Writer(cfg, store, client, config_path=config_path).deliver(record)
             except JournalError as exc:
                 store.update(record["id"], status="blocked", reason=exc.code, release=True)
                 state = "blocked"
@@ -344,8 +385,7 @@ def dispatch(args: argparse.Namespace) -> int:
                 raise ValidationError("note_not_found")
             print(note_instructions(cfg, config_path, record))
     elif args.command == "submit":
-        state = submit_summary(cfg, args.id, _json_input(sys.stdin))
-        _print({"id": args.id, "status": state, "delivered": state == "delivered"})
+        _print(submit_note(cfg, args.id, _json_input(sys.stdin), config_path))
     elif args.command == "ingest-reviewed-note":
         with args.file.expanduser().open(encoding="utf-8") as stream:
             _print(ingest_reviewed(cfg, _json_input(stream)))

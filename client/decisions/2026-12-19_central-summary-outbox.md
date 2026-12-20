@@ -1,6 +1,11 @@
 # Central summary-only outbox
 
-Status: Accepted
+Status: Accepted — with optional immediate-submit extension.
+
+> 2026-12-20: [Explicit-tag/immediate submission](2026-12-20_explicit-tag-immediate-submit.md)
+> adds an optional network step to the authorized bound submit CLI after its
+> local durable save. The local-only submit behavior below remains the default;
+> the Stop hook remains local-only in both modes.
 
 ## Context
 

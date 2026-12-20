@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import math
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,6 +42,9 @@ class Config:
     scan_interval: float = 60.0
     max_input_chars: int = 24000
     delivery: str = "local"
+    opt_in_tag: str = ""
+    submit_immediately: bool = False
+    immediate_wait_seconds: float = 5.0
     central_url: str = ""
     central_token_file: Path | None = None
     central_device_id: str = ""
@@ -55,6 +60,20 @@ class Config:
     @property
     def db_path(self) -> Path:
         return self.state_dir / "queue.sqlite3"
+
+
+def validate_submission_config(cfg: Config) -> None:
+    if (not isinstance(cfg.opt_in_tag, str)
+            or (cfg.opt_in_tag and not re.fullmatch(r"#[A-Za-z][A-Za-z0-9_-]{0,31}", cfg.opt_in_tag))):
+        raise ConfigError("config_opt_in_tag_invalid")
+    if type(cfg.submit_immediately) is not bool:
+        raise ConfigError("config_submit_immediately_must_be_bool")
+    wait = cfg.immediate_wait_seconds
+    if (isinstance(wait, bool) or not isinstance(wait, (int, float))
+            or not math.isfinite(wait) or not 0 <= wait <= 10):
+        raise ConfigError("config_immediate_wait_seconds_out_of_range")
+    if cfg.submit_immediately and cfg.delivery != "central":
+        raise ConfigError("config_immediate_requires_central")
 
 
 def _path(value: str, base: Path) -> Path:
@@ -94,6 +113,7 @@ def load_config(path: Path | None = None) -> Config:
             raise ConfigError("central_projects_invalid")
         kwargs["central_projects"] = {str(_path(k, path.parent)): v for k, v in mapping.items()}
     cfg = Config(**kwargs)
+    validate_submission_config(cfg)
     if not isinstance(cfg.tags, dict) or not cfg.tags:
         raise ConfigError("config_tags_required")
     import re

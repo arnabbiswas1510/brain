@@ -80,14 +80,17 @@ The command:
    You may later run `install-hooks --apply` repeatedly without duplicating hooks.
 5. Generates the chosen retry-service file and prints **activation_command**.
    Inspect it and explicitly run that command to install/load the user service.
-   The setup command never starts a process. Without activation, notes remain
-   safely queued until you run `worker --once`.
+   The setup command never starts a process. Without activation, automatic retry
+   is unavailable; notes wait for `worker --once` or an enabled immediate submit.
 
 For a nondefault config, place `--config /private/path/config.toml` **before**
 `central-setup` and every subsequent command. Existing direct-MCP installs should
 use a new config file rather than overwrite their working configuration.
 The default outbox path is `~/.local/state/brain-journal/queue.sqlite3`; set
 `state_dir` to a separate private directory if you need an independent queue.
+Setup accepts `--state-dir /private/path/new-state` for this purpose and
+`--instructions /private/path/existing-rules.md` to retain an existing Markdown
+rules file. It validates that file without replacing or editing it.
 If enrollment succeeds remotely but local validation/storage fails, ask the
 operator to revoke the unused device and issue a new one-use token; do not print
 or recover credentials from HTTP logs.
@@ -141,8 +144,10 @@ command and submits only `{title, lines, tags}` on stdin using normal permission
 It never supplies/rebinds metadata. A denied tool stays denied; Stop requests a
 summary at most once per original turn and does not force retries.
 
-`submit` durably validates/saves locally and returns `summarized`; it deliberately
-does not use the network. The user's next prompt, assistant continuation time,
+By default, `submit` durably validates/saves locally and returns `summarized`
+without network access. With `submit_immediately = true`, that same authorized
+bound command then sends **only its note** immediately; see below.
+The user's next prompt, assistant continuation time,
 worker time, timezone change and travel cannot move the note to another date.
 Identity remains a stable hash of `source/session_id/user_id` **without device**.
 Conflicting duplicate timestamps/projects/dates are refused, not silently replaced.
@@ -160,6 +165,90 @@ not proof of anonymity or safety. Metadata IDs/timestamps also reach the server.
 The local outbox retains the privacy-approved original question/answer needed to
 verify the binding; protect it as private data, do not commit/sync it into a
 repository. Source logs remain controlled by the source runtime.
+
+### Explicit-tag mode and immediate submit
+
+For a new configuration, add these flags to the setup command:
+
+```sh
+--opt-in-tag '#journal' --submit-immediately \
+--instructions /private/path/existing-rules.md \
+--state-dir /private/path/new-central-state
+```
+
+For an existing central config, an operator can explicitly set:
+
+```toml
+opt_in_tag = "#journal"
+submit_immediately = true
+immediate_wait_seconds = 5.0
+```
+
+These are additive: `opt_in_tag` defaults to `""` (existing capture policy),
+`submit_immediately` to `false`, and `immediate_wait_seconds` to `5`. The tag must
+be a string containing one `#` plus an ASCII letter and up to 31 letters, digits,
+underscores or hyphens. The switch must be a boolean. The wait must be a finite
+number from **0 through 10**, not a boolean/string. Immediate submission with
+`delivery = "local"` is rejected, never routed to direct MCP.
+
+`#journal` is recognized **anywhere in the original user question** as a
+standalone token, ignoring case. Examples: `Explain this. #journal`,
+`Please #JOURNAL this public answer`, `(#journal)` and `#journal!`. The local
+recognizer ignores fenced/inline/indented code, Markdown blockquotes including
+lazy continuation lines, quoted strings, escaped markers, links' destinations,
+URL fragments, and embedded tokens such as `#journaling`. Separate a new
+paragraph from a blockquote with a blank line. This is a deliberately conservative
+Markdown recognizer, not a complete Markdown renderer or natural-language intent
+classifier. **When merely discussing the marker, put it in backticks.**
+Saying “save this” without the marker does not opt in.
+
+Recognition never examines assistant text, tools, reasoning or generated
+instructions for permission. Only the marked original question and its final
+completed assistant answer are bound; earlier exchanges and summary-continuation
+output are excluded. Incomplete historical turns wait for completion. Unmarked
+imports, watcher scans and Stop events create **no pending or blocked note rows**,
+request no summary and upload nothing. Aggregate scan counts may still be kept.
+Existing queues are not erased. Every submission and delivery checks the current
+marker against the stored original question, so switching modes cannot release
+old unmarked summaries. Adding a marker to a summary or trying to re-import an
+edited original question cannot confer permission.
+
+The marker is necessary, not sufficient. Exact project allowlisting, exclusions,
+explicit `[no-journal]` or `/no-journal` opt-out, secret/confidential checks and
+the existing Markdown privacy instructions continue to apply. In explicit-tag
+mode an opt-out also wins if it follows the marker. Employer or sensitive
+information is not authorized by this tag; the assistant must decline unsafe
+summaries even where local pattern checks cannot detect them. The title and
+2–8 child lines still mean **3–9 visible lines**, with 120/240-character limits
+and 1–3 approved tags. Existing custom rules are preserved; the hook adds a small
+operational reminder without rewriting the user's file.
+
+The Stop hook performs only local capture and instruction generation. Network
+access happens in the assistant's normally approved **exact bound `submit` CLI
+execution**, not inside the hook. The summary is committed to SQLite first.
+Immediate delivery claims that ID through the same SQLite lease as the retry
+worker; it never picks an older queued note. Already-delivered identical
+submissions do not reset or repost anything.
+
+The immediate request/poll loop uses a **five-second default total budget**,
+giving each HTTP operation at most the remaining time. `--immediate-wait-seconds`
+sets the same config field during setup. `0` means one delivery attempt without
+receipt polling; that attempt has at most a five-second request budget (or the
+smaller configured `timeout`). Network scheduling and local filesystem work can
+add overhead; the client never promises the server will finish within this time.
+Once the budget is exhausted, the durable retry worker can continue later.
+
+Results name both local `status` and `remote_status`, plus `delivered` and a
+content-free `reason`. A server `queued` receipt produces `status: "accepted"`
+and `delivered: false`; an outage produces durable `queued` work, not a success
+claim. Only a server `delivered` receipt produces `delivered: true`.
+`unknown` and `blocked` are explicit. Known queued, unknown and server-blocked
+receipts are polled only; a lost acknowledgment can retry only the identical
+frozen envelope. Current config and original consent are checked again immediately
+before upload and before each receipt operation. Config revocation never grants
+a fallback route to Logseq/MCP or a model.
+
+See [the decision](../decisions/2026-12-20_explicit-tag-immediate-submit.md) for why.
 
 ### Honest migration and provenance limits
 

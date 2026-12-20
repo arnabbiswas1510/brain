@@ -17,12 +17,12 @@ WRAPPERS = (
 )
 
 
-def clean_user(text: str) -> str:
+def clean_user(text: str, *, preserve_whitespace: bool = False) -> str:
     for tag in WRAPPERS:
         # Remove known UI-injected wrappers only; unknown XML remains untrusted user text.
         text = re.sub(rf"<{tag}\b[^>]*>.*?</{tag}>", "", text, flags=re.S | re.I)
         text = re.sub(rf"<{tag}\b[^>]*>.*$", "", text, flags=re.S | re.I)
-    return text.strip()
+    return text if preserve_whitespace else text.strip()
 
 
 @dataclass
@@ -65,7 +65,8 @@ def _rows(path: Path, scan: Scan):
         scan.counts["error_transcript_unreadable"] += 1
 
 
-def parse_copilot(path: Path, *, stopped: bool = False) -> Scan:
+def parse_copilot(path: Path, *, stopped: bool = False,
+                  preserve_user_whitespace: bool = False, original_answer_only: bool = False) -> Scan:
     scan = Scan()
     session, project = None, None
     current: dict | None = None
@@ -143,8 +144,8 @@ def parse_copilot(path: Path, *, stopped: bool = False) -> Scan:
             if hashlib.sha256(text.strip().encode()).digest() in delegated:
                 scan.counts["ignored_delegated_prompt"] += 1
                 continue
-            text = clean_user(text)
-            if not text:
+            text = clean_user(text, preserve_whitespace=preserve_user_whitespace)
+            if not text.strip():
                 scan.counts["ignored_empty_user"] += 1
                 continue
             finish(interrupted=bool(current and not current["complete"]))
@@ -153,6 +154,9 @@ def parse_copilot(path: Path, *, stopped: bool = False) -> Scan:
                 "answers": [], "complete": False, "interaction": data.get("interactionId"),
             }
             turn_id = None
+        elif (original_answer_only and kind.startswith("assistant.") and current
+              and current["complete"] and current["answers"]):
+            scan.counts["ignored_post_answer_continuation"] += 1
         elif kind == "assistant.turn_start":
             if current:
                 interaction = data.get("interactionId")
@@ -185,7 +189,7 @@ def parse_copilot(path: Path, *, stopped: bool = False) -> Scan:
                 current["complete"] = False
         elif kind == "assistant.turn_end":
             if current and (not turn_id or not data.get("turnId") or data["turnId"] == turn_id):
-                current["answers"].extend(candidates)
+                current["answers"].extend(candidates[-1:] if original_answer_only else candidates)
                 candidates = []
                 current["complete"] = True
         elif kind == "abort":
@@ -194,15 +198,16 @@ def parse_copilot(path: Path, *, stopped: bool = False) -> Scan:
         else:
             scan.counts["ignored_nonconversation_events"] += 1
     if current and stopped:
-        current["answers"].extend(candidates)
+        current["answers"].extend(candidates[-1:] if original_answer_only else candidates)
         current["complete"] = True
     finish()
     return scan
 
 
-def _claude_text(content: object, scan: Scan, *, user: bool) -> str | None:
+def _claude_text(content: object, scan: Scan, *, user: bool,
+                 preserve_user_whitespace: bool = False) -> str | None:
     if isinstance(content, str):
-        return clean_user(content) if user else content.strip()
+        return clean_user(content, preserve_whitespace=preserve_user_whitespace) if user else content.strip()
     if not isinstance(content, list):
         scan.counts["error_claude_content_shape"] += 1
         return None
@@ -222,10 +227,11 @@ def _claude_text(content: object, scan: Scan, *, user: bool) -> str | None:
         else:
             scan.counts["ignored_nontext_blocks"] += 1
     result = "\n".join(texts)
-    return clean_user(result) if user else result.strip()
+    return clean_user(result, preserve_whitespace=preserve_user_whitespace) if user else result.strip()
 
 
-def parse_claude(path: Path, *, stopped: bool = False) -> Scan:
+def parse_claude(path: Path, *, stopped: bool = False,
+                 preserve_user_whitespace: bool = False, original_answer_only: bool = False) -> Scan:
     scan = Scan()
     current: dict | None = None
     seen = set()
@@ -274,8 +280,9 @@ def parse_claude(path: Path, *, stopped: bool = False) -> Scan:
         cwd = row.get("cwd")
         if isinstance(cwd, str) and cwd:
             project = cwd
-        text = _claude_text(msg.get("content"), scan, user=kind == "user")
-        if not text:
+        text = _claude_text(msg.get("content"), scan, user=kind == "user",
+                            preserve_user_whitespace=preserve_user_whitespace)
+        if not text or not text.strip():
             scan.counts["ignored_empty_or_tool_message"] += 1
             continue
         if kind == "user":
@@ -285,6 +292,9 @@ def parse_claude(path: Path, *, stopped: bool = False) -> Scan:
                 "project": project, "question": text, "answers": [], "complete": False,
             }
         elif current:
+            if original_answer_only and current["complete"]:
+                scan.counts["ignored_post_answer_continuation"] += 1
+                continue
             current["answers"].append(text)
             # Only explicit end_turn, a subsequent real user turn, or a Stop hook
             # closes a Claude answer. File age alone never implies completion.

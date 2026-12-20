@@ -12,9 +12,9 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .central import ALIAS, CentralClient, endpoint, read_secret, secret_location
-from .config import Config, DEFAULT_TAGS
+from .config import Config, DEFAULT_TAGS, validate_submission_config
 from .errors import ConfigError
-from .hooks import install_hooks
+from .hooks import install_hooks, load_instructions
 
 
 def write_private(path: Path, content: str) -> None:
@@ -111,6 +111,16 @@ def enroll(args, config_path: Path) -> dict:
                  central_allow_loopback_http=args.allow_loopback_http,
                  allowed_projects=tuple(Path(p) for p in projects),
                  central_cf_id_file=args.cf_id_file, central_cf_secret_file=args.cf_secret_file)
+    cfg = replace(cfg, opt_in_tag=args.opt_in_tag, submit_immediately=args.submit_immediately,
+                  immediate_wait_seconds=args.immediate_wait_seconds)
+    if args.instructions:
+        cfg = replace(cfg, instructions=args.instructions.expanduser().resolve())
+        if cfg.instructions in (config_path, token_file):
+            raise ConfigError("config_and_instructions_must_differ")
+    if args.state_dir:
+        cfg = replace(cfg, state_dir=args.state_dir.expanduser().resolve())
+    validate_submission_config(cfg)
+    load_instructions(cfg)
     # No changes to hooks until all selected hook files have passed existing
     # additive install-hooks validation.
     if args.apply:
@@ -141,6 +151,9 @@ def enroll(args, config_path: Path) -> dict:
         "central_device_id": cfg.central_device_id, "central_token_file": str(token_file),
         "central_allow_loopback_http": cfg.central_allow_loopback_http,
         "timezone": cfg.timezone, "allowed_projects": list(projects), "excluded_projects": [],
+        "opt_in_tag": cfg.opt_in_tag, "submit_immediately": cfg.submit_immediately,
+        "immediate_wait_seconds": cfg.immediate_wait_seconds,
+        "instructions": str(cfg.instructions), "state_dir": str(cfg.state_dir),
     }
     for name in ("central_cf_id_file", "central_cf_secret_file"):
         if getattr(cfg, name):

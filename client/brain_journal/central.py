@@ -7,12 +7,13 @@ import re
 import socket
 import ssl
 import stat
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from .config import Config, load_config
+from .config import Config, load_config, validate_submission_config
 from .errors import ConfigError, JournalError, PrivacyError, ProtocolError, RemoteError
 from .http import NoRedirect, decode_json
 from .models import Conversation, note_id, question_date, validate_summary
@@ -47,6 +48,7 @@ def endpoint(value: str, allow_loopback: bool = False) -> str:
 
 
 def validate_central_config(cfg: Config) -> None:
+    validate_submission_config(cfg)
     if cfg.delivery != "central":
         raise ConfigError("central_delivery_disabled")
     endpoint(cfg.central_url, cfg.central_allow_loopback_http)
@@ -138,6 +140,7 @@ class CentralClient:
         self.cfg = cfg
         self.base = endpoint(cfg.central_url, cfg.central_allow_loopback_http)
         self.opener = urllib.request.build_opener(NoRedirect())
+        self.deadline: float | None = None
 
     def request(self, method: str, path: str, *, payload: dict | None = None,
                 enrollment_token: str | None = None) -> dict:
@@ -151,8 +154,12 @@ class CentralClient:
                    "Content-Type": "application/json", **cloudflare_headers(self.cfg)}
         try:
             request = urllib.request.Request(self.base + path, data=body, method=method, headers=headers)
-            # A bounded timeout applies independently to each protocol operation.
-            with self.opener.open(request, timeout=min(self.cfg.timeout, 25)) as response:
+            timeout = min(self.cfg.timeout, 25)
+            if self.deadline is not None:
+                timeout = min(timeout, self.deadline - time.monotonic())
+                if timeout <= 0:
+                    raise RemoteError("central_network_unavailable")
+            with self.opener.open(request, timeout=timeout) as response:
                 expected = {202} if method == "POST" and path == "/notes" else {200, 201}
                 if response.status not in expected:
                     raise ProtocolError("central_response_status_invalid")
@@ -246,17 +253,24 @@ def local_envelope(cfg: Config, record: dict) -> dict:
 
 
 def deliver(cfg: Config, store: Store, record: dict, client: CentralClient,
-            config_path: Path | None = None) -> str:
+            config_path: Path | None = None, *, immediate: bool = False) -> str:
     identity = record["id"]
     try:
         if config_path:
             cfg = load_config(config_path)
+        if cfg.db_path.resolve() != store.path.resolve():
+            raise PrivacyError("central_state_directory_changed")
+        if immediate and not cfg.submit_immediately:
+            raise ConfigError("central_immediate_disabled")
         envelope = local_envelope(cfg, record)
+        client.cfg = cfg
         target = client.base + "|" + cfg.central_device_id
         if endpoint(cfg.central_url, cfg.central_allow_loopback_http) != client.base:
             raise PrivacyError("central_delivery_target_changed")
         if record["central_target"] and record["central_target"] != target:
             raise PrivacyError("central_delivery_target_changed")
+        if immediate and time.monotonic() >= client.deadline:
+            raise RemoteError("central_network_unavailable")
         if record["remote_status"] in ("queued", "unknown", "blocked") and record["central_envelope"]:
             receipt = client.receipt(identity)
         else:
@@ -269,7 +283,12 @@ def deliver(cfg: Config, store: Store, record: dict, client: CentralClient,
             # before the sole network operation that sends summary content.
             if config_path:
                 cfg = load_config(config_path)
+            if cfg.db_path.resolve() != store.path.resolve():
+                raise PrivacyError("central_state_directory_changed")
+            if immediate and not cfg.submit_immediately:
+                raise ConfigError("central_immediate_disabled")
             envelope = local_envelope(cfg, store.get(identity))
+            client.cfg = cfg
             if (endpoint(cfg.central_url, cfg.central_allow_loopback_http) + "|"
                     + cfg.central_device_id != target):
                 raise PrivacyError("central_delivery_target_changed")
@@ -278,6 +297,8 @@ def deliver(cfg: Config, store: Store, record: dict, client: CentralClient,
                     or not set(envelope["summary"]["tags"]) <= set(policy["tags"])):
                 raise PrivacyError("central_policy_denied")
             store.freeze_envelope(identity, envelope, target)
+            if immediate and time.monotonic() >= client.deadline:
+                raise RemoteError("central_network_unavailable")
             receipt = client.upload(envelope)
         remote = receipt["status"]
         state = "summarized" if remote == "queued" else remote
@@ -288,7 +309,8 @@ def deliver(cfg: Config, store: Store, record: dict, client: CentralClient,
     except JournalError as exc:
         current = store.get(identity)
         remote = current["remote_status"]
-        retryable = (exc.code in ("central_network_unavailable", "central_http_429")
+        retryable = (exc.code in ("central_network_unavailable", "central_http_429",
+                                 "central_immediate_disabled")
                      or re.fullmatch(r"central_http_5\d\d", exc.code)
                      or isinstance(exc, ProtocolError))
         if retryable:
@@ -302,6 +324,42 @@ def deliver(cfg: Config, store: Store, record: dict, client: CentralClient,
             return remote if remote in ("unknown", "blocked") else "queued"
         store.central_result(identity, remote or "blocked", status="blocked", reason=exc.code)
         return "blocked"
+
+
+def submission_result(record: dict) -> dict:
+    remote, state = record["remote_status"], record["status"]
+    delivered = state == "delivered" and remote == "delivered"
+    if state == "summarized":
+        state = "accepted" if remote == "queued" else "queued"
+    return {"id": record["id"], "status": state, "remote_status": remote,
+            "delivered": delivered, "reason": record["reason"]}
+
+
+def deliver_immediately(cfg: Config, identity: str, config_path: Path | None = None) -> dict:
+    """Only claim the bound note; use exactly the worker's lease and receipt path."""
+    validate_central_config(cfg)
+    # Zero disables receipt waiting, not the initial upload. That attempt still
+    # has a five-second total request budget (or a smaller configured timeout).
+    wait = cfg.immediate_wait_seconds
+    deadline = time.monotonic() + (wait if wait else min(cfg.timeout, 5))
+    with Store(cfg.db_path) as store:
+        client = CentralClient(cfg)
+        client.deadline = deadline
+        while True:
+            records = store.claim_central(1, identity=identity)
+            if records:
+                result = deliver(cfg, store, records[0], client, config_path, immediate=True)
+                if result != "accepted":
+                    return submission_result(store.get(identity))
+            current = store.get(identity)
+            if (not wait or current["status"] in ("delivered", "blocked", "unknown", "skipped")
+                    or time.monotonic() >= deadline):
+                return submission_result(current)
+            # Release between polls. A concurrent worker may finish this note;
+            # every subsequent request must reclaim this same identity first.
+            time.sleep(min(0.2, max(0, deadline - time.monotonic())))
+            if time.monotonic() >= deadline:
+                return submission_result(store.get(identity))
 
 
 def run_worker(cfg: Config, limit: int, config_path: Path | None = None) -> dict:

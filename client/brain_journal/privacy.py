@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import re
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
 from .config import Config
+from .consent import has_opt_in, prose
+from .errors import PrivacyError
 from .models import Conversation
 
 SECRET_PATTERNS = (
@@ -60,8 +63,13 @@ def project_allowed(project: str | None, cfg: Config) -> bool:
 
 
 def check_conversation(conversation: Conversation, cfg: Config) -> PrivacyResult:
-    if OPT_OUT.search(conversation.question):
+    if OPT_OUT.search(conversation.question) or (cfg.opt_in_tag and re.search(
+        r"\[no-journal\]|(?<!\w)/no-journal\b|(?:do not|don't)\s+"
+        r"(?:journal|log|save)\s+(?:this|our|my)\b", prose(conversation.question), re.I,
+    )):
         return PrivacyResult(False, "blocked_user_opt_out")
+    if not has_opt_in(conversation.question, cfg.opt_in_tag):
+        return PrivacyResult(False, "blocked_missing_opt_in")
     if not project_allowed(conversation.project, cfg):
         return PrivacyResult(False, "blocked_project_not_allowlisted")
     combined = "\n".join((conversation.question, *conversation.answers))
@@ -79,6 +87,20 @@ def check_conversation(conversation: Conversation, cfg: Config) -> PrivacyResult
         # Redaction is diagnostic, not permission to leak the surrounding secret context.
         return PrivacyResult(False, "blocked_secret_detected", redactions=n)
     return PrivacyResult(True, None, question, tuple(answers))
+
+
+def require_record_consent(record: dict, cfg: Config) -> None:
+    """Recheck the original locally captured text, never the generated summary."""
+    conversation = Conversation(
+        record["source"], record["session_id"], record["user_id"], record["timestamp"],
+        record.get("project"), record.get("question", ""),
+        tuple(json.loads(record.get("answers", "[]"))), bool(record.get("complete")),
+    )
+    result = check_conversation(conversation, cfg)
+    if not result.allowed:
+        raise PrivacyError(result.reason)
+    if cfg.opt_in_tag and record.get("capture_binding") != "transcript":
+        raise PrivacyError("blocked_original_provenance_missing")
 
 
 def safe_summary(summary: dict) -> bool:

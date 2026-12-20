@@ -5,8 +5,12 @@ For **one shared Brain server with summary-only client uploads**, follow
 The central setup installs only the small packaged client; it reuses the same
 supported hooks and requires explicit `--apply`. It generates a local retry
 service and prints its explicit activation command, but never starts one.
-Central `submit` saves locally without network, and central `worker --watch`
-only retries the outbox/polls receipts (it does not scan historical chats).
+Central `submit` saves locally first; with `submit_immediately = true` its
+normally approved bound CLI execution then sends only that note. Stop hooks
+remain network-free. Optional `opt_in_tag = "#journal"` limits collection to
+marked original questions and their completed answers, skipping unmarked turns
+without note rows. Central `worker --watch` only retries the outbox/polls receipts
+(it does not scan historical chats).
 An accepted remote note is queued, not delivered. Native browser/Desktop and
 non-runtime IDE clients remain unsupported.
 

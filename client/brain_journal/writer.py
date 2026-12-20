@@ -4,11 +4,11 @@ import json
 import re
 from datetime import date as Date
 
-from .config import Config
+from .config import Config, load_config, validate_submission_config
 from .errors import ConfigError, JournalError, PrivacyError, ProtocolError, RemoteError
 from .mcp import MCP, UUID, native_journal, parse_tags
 from .models import validate_summary
-from .privacy import project_allowed, safe_summary
+from .privacy import project_allowed, require_record_consent, safe_summary
 from .store import Store
 
 
@@ -60,8 +60,19 @@ def readback_matches(text: str, identity: str, root_id: str, summary: dict) -> b
 
 
 class Writer:
-    def __init__(self, cfg: Config, store: Store, mcp: MCP):
+    def __init__(self, cfg: Config, store: Store, mcp: MCP, *, config_path=None):
         self.cfg, self.store, self.mcp = cfg, store, mcp
+        self.config_path = config_path
+
+    def _consent(self, record: dict) -> None:
+        if self.config_path:
+            self.cfg = load_config(self.config_path)
+        validate_submission_config(self.cfg)
+        if self.cfg.delivery != "local" or record.get("central_envelope") or record.get("remote_status"):
+            raise PrivacyError("central_note_requires_central_delivery")
+        if self.cfg.db_path.resolve() != self.store.path.resolve():
+            raise PrivacyError("state_directory_changed")
+        require_record_consent(record, self.cfg)
 
     def _read(self, date: str) -> str:
         text = self.mcp.call("logseq_read_page", {
@@ -83,9 +94,11 @@ class Writer:
         try:
             date = _date(records[0]["journal_date"])
             for record in records:
-                if not project_allowed(record.get("project"), self.cfg):
+                try:
+                    self._consent(record)
+                except PrivacyError as exc:
                     self.store.update(record["id"], status="blocked",
-                                      reason="blocked_project_not_allowlisted", release=True)
+                                      reason=exc.code, release=True)
                     outcomes[record["id"]] = "blocked"
                     pending.remove(record)
             if not pending:
@@ -113,6 +126,7 @@ class Writer:
             if not pending:
                 return outcomes
             for record in pending:
+                self._consent(record)
                 self.store.update(record["id"], status="writing")
             attempted = True
             result = self.mcp.call("logseq_append_to_journal", {
@@ -165,6 +179,7 @@ class Writer:
         attempted = False
         appended = False
         try:
+            self._consent(record)
             if not project_allowed(record.get("project"), self.cfg):
                 raise PrivacyError("blocked_project_not_allowlisted")
             date = _date(record["journal_date"])
@@ -194,6 +209,7 @@ class Writer:
                 tag_ids.append(found)
             title = f"{summary['title']} {note_marker}"
             # This commit MUST happen before sending the non-idempotent request.
+            self._consent(record)
             self.store.update(identity, status="writing")
             attempted = True
             result = self.mcp.call("logseq_append_to_journal", {
@@ -231,6 +247,7 @@ class Writer:
         record = self.store.get(identity)
         if not record or record["status"] != "unknown":
             raise ConfigError("reconcile_requires_unknown_note")
+        self._consent(record)
         # Never replay an append or modify a block found by marker search.
         page = self._read(_date(record["journal_date"]))
         if record["root_id"] and record["tags_applied"] and readback_matches(

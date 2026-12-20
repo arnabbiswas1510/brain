@@ -39,6 +39,12 @@ summary using the captured original conversation identity.
 Client setup and supported applications are documented in [client/README.md](client/README.md).
 Server status, revocation and safe recovery are in
 [docs/journal-operations.md](docs/journal-operations.md).
+For selective, immediate journaling, enroll with `--opt-in-tag '#journal'
+--submit-immediately`. The marker can appear anywhere in original user prose;
+code examples and quoted history do not authorize a note. Only that question and
+its final completed answer are summarized, using the existing concise Markdown
+rules. The bound submission uploads immediately and reports the actual receipt;
+an outage still leaves a durable retryable note rather than claiming delivery.
 Connecting an arbitrary AI application's MCP configuration alone does **not**
 install a completion hook. Browser chats and IDE integrations that do not expose
 the supported runtime hooks are not silently collected.

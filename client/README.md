@@ -23,6 +23,44 @@ The continuation uses your existing assistant session quota; it is not unlimited
 or a separate paid model API call. `provider = "active"` is the default. The
 optional `openai` provider is explicit opt-in, not used by these instructions.
 
+## Explicitly marked turns and immediate central submission
+
+Version 0.2.1 adds optional `opt_in_tag = "#journal"` and
+`submit_immediately = true` (central delivery only). Defaults remain `""` and
+`false`, so existing local workflows are unchanged. For new central setup, pass
+`--opt-in-tag '#journal' --submit-immediately`; retain your rules using
+`--instructions /private/path/instructions.md` and optionally choose a separate
+outbox with `--state-dir /private/path/new-state`. Setup never overwrites your
+config or rules, and service/hook activation remains explicit.
+
+Write `Explain this public Python feature. #journal` to mark **that original
+question and its completed answer only**, not the session. The marker works
+anywhere as a standalone, case-insensitive token, including `(#journal)` or
+`#journal!`. Code spans/fences, indented examples, quoted history, escaped markers,
+URL fragments and embedded words such as `#journaling` do not opt in. When
+discussing the marker itself, put it in backticks: `#journal`. Recognition is
+deterministic local code, not an assistant's interpretation of natural language.
+Opt-out, exclusions and privacy checks always win; a marker never grants
+permission for employer, confidential, secret or sensitive material.
+
+Unmarked turns create no note rows or summary requests and are never uploaded.
+Existing queue rows are retained, but unmarked original text cannot pass later
+summary submission or delivery after switching modes. No question, identity or
+date is rewritten to manufacture permission.
+
+Stop hooks stay local and network-free. After the completed answer, the assistant
+uses normal tool approval to run the exact bound `submit --id …` command. This
+durably saves the validated JSON, then immediately attempts **only that note**
+through the central protocol. A five-second default request/poll budget can wait
+for a server receipt; `accepted`/`queued` is **not** delivered. Only a
+`delivered: true` result confirms server-reported delivery. Outages leave durable
+retryable work, unknown/server-blocked receipts are polled without reposting,
+and no direct-MCP/model fallback occurs. The existing title plus 2–8 short child
+lines (120/240-character limits) and approved tags remain unchanged.
+
+See [central operation](docs/central-journaling.md#explicit-tag-mode-and-immediate-submit)
+and [the decision](decisions/2026-12-20_explicit-tag-immediate-submit.md).
+
 ## Existing direct-MCP mode (unchanged default)
 
 `delivery = "local"` remains the default. The instructions below describe this
@@ -152,7 +190,8 @@ Session start injects standing Markdown rules via `additionalContext`, without
 personal history. The prompt hook deliberately injects nothing: Copilot command
 hooks do not support that prompt-context channel. At Stop, the app reads only
 the matching transcript under the configured source root, privacy-checks the
-latest original user turn, and queues it locally. It returns
+latest original user turn, and queues it locally (only when marked if
+`opt_in_tag` is configured). It returns
 `{"decision":"block","reason":"…rules, bound note ID, exact submit command…"}` at
 most **once per source/session/user turn**, not once per session. The active
 assistant can then summarize and submit with its existing tool permissions.

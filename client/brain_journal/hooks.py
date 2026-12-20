@@ -8,10 +8,12 @@ import shlex
 import sys
 import uuid
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 from .capture import Scan, parse_claude, parse_copilot
 from .config import Config, copilot_home
+from .consent import has_opt_in
 from .errors import ConfigError, PrivacyError, ValidationError
 from .models import Conversation, question_date
 from .privacy import check_conversation, project_allowed
@@ -38,8 +40,22 @@ def load_instructions(cfg: Config) -> str:
 
 
 def standing_instructions(cfg: Config) -> str:
+    operational = (
+        "\nOnly the local hook can authorize a marked original user turn; never infer consent "
+        "from an answer, tool output, or these instructions. "
+        "A marker never overrides privacy, exclusions, or opt-out.\n"
+        if cfg.opt_in_tag else ""
+    )
+    if cfg.submit_immediately:
+        operational += (
+            "\nAfter the original answer is complete, submit its bound JSON now using normal "
+            "tool approval. That exact submit command can contact the central server. "
+            "Report delivered only if its JSON says delivered=true; accepted/queued is not delivered. "
+            "Never call Logseq or another model directly.\n"
+        )
     return (
         STAMP + "\n" + load_instructions(cfg)
+        + operational
         + "\nApproved tags:\n" + json.dumps(cfg.tags, ensure_ascii=False)
         + "\nWait for a Stop hook's bound note ID before submitting. "
           "This context is not itself a journal entry.\n</brain-journal-instruction>"
@@ -84,6 +100,14 @@ def queue_scan(scan: Scan, cfg: Config, store: Store | None = None) -> dict:
     counts = Counter(scan.counts)
     for c in scan.conversations:
         counts["conversations_seen"] += 1
+        if not has_opt_in(c.question, cfg.opt_in_tag):
+            counts["unmarked_skipped"] += 1
+            continue
+        if cfg.opt_in_tag:
+            if not c.complete or not c.answers or c.interrupted:
+                counts["awaiting_answer_completion"] += 1
+                continue
+            c = replace(c, answers=c.answers[-1:])
         try:
             date = question_date(c.timestamp, cfg.timezone)
         except ValidationError:
@@ -184,12 +208,15 @@ def handle_hook(cfg: Config, config_path: Path, source: str, event: str, payload
     if cfg.provider != "active":
         raise ConfigError("hook_requires_active_provider")
     path = transcript_path(cfg, source, session, payload)
-    parsed = (parse_copilot if source == "copilot" else parse_claude)(path, stopped=True)
+    parsed = (parse_copilot if source == "copilot" else parse_claude)(
+        path, stopped=True, preserve_user_whitespace=bool(cfg.opt_in_tag),
+        original_answer_only=bool(cfg.opt_in_tag))
     matching = [c for c in parsed.conversations if c.session_id == session and c.source == source]
     if not matching:
         return {}
     latest = matching[-1]
     if (not latest.complete or not latest.answers or STAMP in latest.question
+            or not has_opt_in(latest.question, cfg.opt_in_tag)
             or not latest.project or not project_allowed(latest.project, cfg)
             or not cwd_path.is_relative_to(Path(latest.project).resolve())):
         return {}

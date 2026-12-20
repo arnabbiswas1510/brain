@@ -104,13 +104,18 @@ class Store:
                 ("timezone", timezone),
             )):
                 raise JournalError("note_immutable_metadata_conflict")
+            if (existing["status"] in ("pending", "skipped")
+                    and reason is None
+                    and (question or capture_binding == "transcript")
+                    and existing["question"] != question):
+                raise JournalError("note_immutable_question_conflict")
             # Resumed sessions may grow only while awaiting capture. Never replace a
             # summarized/written note, a claimed input, or a privacy-blocked note.
             self.db.execute("""
-                UPDATE notes SET question=?, answers=?, complete=?,status=?,reason=?,updated_at=?
+                UPDATE notes SET answers=?, complete=?,status=?,reason=?,updated_at=?
                 WHERE id=? AND status IN ('pending','skipped') AND owner IS NULL
                   AND (complete=0 OR status='skipped')
-            """, (question, json.dumps(answers), int(c.complete), status, reason, now, c.id))
+            """, (json.dumps(answers), int(c.complete), status, reason, now, c.id))
         return False
 
     def claim(self, statuses: tuple[str, ...] = ("pending", "summarized")) -> dict | None:
@@ -231,7 +236,8 @@ class Store:
                 WHERE id=? AND status='blocked' AND root_id IS NULL
                   AND central_envelope IS NULL AND remote_status IS NULL
                   AND reason NOT IN ('blocked_project_not_allowlisted','blocked_secret_detected',
-                    'blocked_confidential_content','blocked_input_too_large','blocked_user_opt_out')
+                    'blocked_confidential_content','blocked_input_too_large','blocked_user_opt_out',
+                    'blocked_missing_opt_in','blocked_original_provenance_missing')
             """, (time.time(), identity))
         return cursor.rowcount == 1
 
@@ -247,7 +253,8 @@ class Store:
             """, (time.time(), time.time() - delay))
         return cursor.rowcount
 
-    def claim_central(self, limit: int, *, exclude: tuple[str, ...] = ()) -> list[dict]:
+    def claim_central(self, limit: int, *, exclude: tuple[str, ...] = (),
+                      identity: str | None = None) -> list[dict]:
         """Claim once per pass so an offline/queued note cannot spin in one run."""
         now = time.time()
         with self.db:
@@ -259,9 +266,10 @@ class Store:
                      OR (status='blocked' AND reason='central_remote_blocked'
                          AND central_envelope IS NOT NULL))
                 AND (owner IS NULL OR lease_until < ?)
+                {"AND id=?" if identity is not None else ""}
                 {"AND id NOT IN (" + skipped + ")" if exclude else ""}
                 ORDER BY updated_at,id LIMIT ?
-            """, (now, *exclude, limit)).fetchall()
+            """, (now, *((identity,) if identity is not None else ()), *exclude, limit)).fetchall()
             for row in rows:
                 self.db.execute("UPDATE notes SET owner=?,lease_until=? WHERE id=?",
                                 (self.owner, now + LEASE_SECONDS, row["id"]))

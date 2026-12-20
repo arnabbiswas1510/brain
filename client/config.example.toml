@@ -4,6 +4,8 @@ provider = "active"
 # Existing direct-MCP mode remains the default. For summary-only HTTPS delivery,
 # use `central-setup`; see docs/central-journaling.md. Never put tokens in TOML.
 delivery = "local"
+# Optional central HTTPS trust bundle, especially for launchd/systemd or GUI apps:
+# central_ca_file = "/private/path/trusted-ca.pem"
 # Empty preserves the existing project-gated capture behavior. Set "#journal"
 # to capture only explicitly marked ORIGINAL user turns (case-insensitive).
 opt_in_tag = ""

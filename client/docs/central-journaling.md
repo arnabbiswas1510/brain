@@ -123,6 +123,22 @@ brain-journal service-config --kind launchd --file ~/.config/brain-journal/outbo
 # Linux: --kind systemd --file ~/.config/brain-journal/outbox.service
 ```
 
+### Certificate trust in background and GUI sessions
+
+If the interactive shell needs a custom `SSL_CERT_FILE`, do not assume launchd,
+systemd or a GUI-started assistant inherits it. Keep an already approved CA bundle
+in stable local storage outside Git and set `central_ca_file` in the client TOML,
+or pass `--ca-file /private/path/trusted-ca.pem` during enrollment. This config
+applies to both immediate submissions and the retry worker; no hook/service
+environment workaround is needed.
+
+Hostname and certificate verification remain enabled. Missing or invalid bundles
+fail as `central_ca_bundle_unavailable`, never as an insecure successful
+connection. Do not download an arbitrary certificate merely to silence an error.
+Maintain/renew the local bundle when the organization's approved roots change.
+With no explicit bundle, Python's normal system/environment trust is unchanged.
+See [the trust decision](../decisions/2026-12-20_explicit-client-ca-bundle.md).
+
 ### Cloudflare Access, if required by your deployment
 
 Provide a pair of private 0600 files with `--cf-id-file` and `--cf-secret-file`

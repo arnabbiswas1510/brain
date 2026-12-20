@@ -65,6 +65,8 @@ def validate_central_config(cfg: Config) -> None:
         raise ConfigError("central_projects_invalid")
     if bool(cfg.central_cf_id_file) != bool(cfg.central_cf_secret_file):
         raise ConfigError("central_cloudflare_files_require_pair")
+    if cfg.central_ca_file is not None and not isinstance(cfg.central_ca_file, Path):
+        raise ConfigError("central_ca_file_invalid")
 
 
 def _inside_repository(path: Path) -> bool:
@@ -139,7 +141,14 @@ class CentralClient:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.base = endpoint(cfg.central_url, cfg.central_allow_loopback_http)
-        self.opener = urllib.request.build_opener(NoRedirect())
+        handlers = [NoRedirect()]
+        if cfg.central_ca_file is not None:
+            try:
+                context = ssl.create_default_context(cafile=str(cfg.central_ca_file))
+            except (OSError, ValueError):
+                raise ConfigError("central_ca_bundle_unavailable") from None
+            handlers.append(urllib.request.HTTPSHandler(context=context))
+        self.opener = urllib.request.build_opener(*handlers)
         self.deadline: float | None = None
 
     def request(self, method: str, path: str, *, payload: dict | None = None,

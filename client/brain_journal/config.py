@@ -52,6 +52,7 @@ class Config:
     central_allow_loopback_http: bool = False
     central_cf_id_file: Path | None = None
     central_cf_secret_file: Path | None = None
+    central_ca_file: Path | None = None
     property_success_pattern: str = (
         r"Set property `block/tags` \(`[0-9a-fA-F-]{36}`\) = `\[[^\n`]+\]` "
         r"on `\[uuid:{block_id}\]`\."
@@ -96,7 +97,7 @@ def load_config(path: Path | None = None) -> Config:
         raise ConfigError("config_unknown_keys")
     kwargs = dict(data)
     for key in ("state_dir", "instructions", "copilot_root", "claude_root", "mcp_config",
-                "central_token_file", "central_cf_id_file", "central_cf_secret_file"):
+                "central_token_file", "central_cf_id_file", "central_cf_secret_file", "central_ca_file"):
         if key in data:
             if not isinstance(data[key], str):
                 raise ConfigError("config_path_must_be_string")

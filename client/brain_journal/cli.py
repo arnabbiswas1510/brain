@@ -76,6 +76,7 @@ def parser() -> argparse.ArgumentParser:
     central.add_argument("--device-token-file", type=Path)
     central.add_argument("--cf-id-file", type=Path)
     central.add_argument("--cf-secret-file", type=Path)
+    central.add_argument("--ca-file", type=Path, help="Explicit trusted CA bundle for verified HTTPS in all runtimes")
     central.add_argument("--allow-loopback-http", action="store_true", help="Loopback development only")
     central.add_argument("--apply", action="store_true", help="Explicitly install additive runtime hooks")
     central.add_argument("--service-file", type=Path, help="Generate, never activate, a retry service")

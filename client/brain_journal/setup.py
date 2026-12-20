@@ -110,7 +110,8 @@ def enroll(args, config_path: Path) -> dict:
                  central_token_file=token_file, central_projects=projects,
                  central_allow_loopback_http=args.allow_loopback_http,
                  allowed_projects=tuple(Path(p) for p in projects),
-                 central_cf_id_file=args.cf_id_file, central_cf_secret_file=args.cf_secret_file)
+                 central_cf_id_file=args.cf_id_file, central_cf_secret_file=args.cf_secret_file,
+                 central_ca_file=getattr(args, "ca_file", None))
     cfg = replace(cfg, opt_in_tag=args.opt_in_tag, submit_immediately=args.submit_immediately,
                   immediate_wait_seconds=args.immediate_wait_seconds)
     if args.instructions:
@@ -155,7 +156,7 @@ def enroll(args, config_path: Path) -> dict:
         "immediate_wait_seconds": cfg.immediate_wait_seconds,
         "instructions": str(cfg.instructions), "state_dir": str(cfg.state_dir),
     }
-    for name in ("central_cf_id_file", "central_cf_secret_file"):
+    for name in ("central_cf_id_file", "central_cf_secret_file", "central_ca_file"):
         if getattr(cfg, name):
             values[name] = str(getattr(cfg, name).expanduser().absolute())
     lines = [f"{key} = {json.dumps(value, ensure_ascii=False)}" for key, value in values.items()]

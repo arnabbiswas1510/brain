@@ -15,6 +15,9 @@ conversation events.
 
 ## One-time setup per device
 
+For the copyable, end-to-end **tag-only and immediate** setup, start with
+the repository [new-machine guide](../../README.md#new-machine-setup-tag-only-and-immediate).
+
 Use Python 3.11+ on macOS/Linux. Put the virtual environment in a stable location;
 the generated hooks and retry service reference its interpreter.
 
@@ -43,6 +46,7 @@ For macOS:
   --server https://example.com \
   --project "/home/user/permitted-project=personal" \
   --timezone America/New_York --tag tech \
+  --opt-in-tag '#journal' --submit-immediately \
   --source all --apply \
   --service-file ~/.config/brain-journal/outbox.plist
 ```
